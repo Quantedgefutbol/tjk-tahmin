@@ -28,6 +28,11 @@ def _days(a: date, b: date):
         d += timedelta(days=1)
 
 
+def _has_runners(con, g, sehir) -> bool:
+    return con.execute("SELECT COUNT(*) FROM runners u JOIN races r ON r.id=u.race_id JOIN meetings m "
+                       "ON m.id=r.meeting_id WHERE m.gun=? AND m.sehir=?", (g, sehir)).fetchone()[0] > 0
+
+
 def collect(start: date, end: date, delay: float, cities=None, yeniden=False):
     print("Ayrıştırıcı sürümü:", config.SURUM)
     con = db.connect()
@@ -41,12 +46,19 @@ def collect(start: date, end: date, delay: float, cities=None, yeniden=False):
             onceki = db.logged(con, g, sehir)
             if onceki == 404 and not yeniden and gun < date.today() - timedelta(days=2):
                 continue  # daha önce bakıldı, yarış yoktu
-            if onceki == 200 and not yeniden:
+            if onceki == 200 and not yeniden and _has_runners(con, g, sehir):
                 continue
             status, path, url = f.results(gun, sehir)
             if status == 200:
                 try:
                     m = parse_results_pdf(path)
+                    if sum(len(r.runners) for r in m.races) == 0:
+                        # yarışlar henüz koşulmamış (boş sonuç sayfası): kaydetme, sonra tekrar dene
+                        path.unlink(missing_ok=True)
+                        db.log_fetch(con, g, sehir, -3, url)
+                        con.commit()
+                        print(f"{g} {sehir:<11} sonuçlar henüz yok")
+                        continue
                     n = db.save_meeting(con, g, sehir, m)
                     toplam_at += n
                     gunler += 1
@@ -152,7 +164,7 @@ def main(argv=None):
     if a.cmd == "gecmis":
         collect(a.baslangic, a.bitis, a.bekleme, a.sehir, a.yeniden)
     elif a.cmd == "gunluk":
-        collect(date.today() - timedelta(days=2), date.today(), a.bekleme)
+        collect(date.today() - timedelta(days=3), date.today() - timedelta(days=1), a.bekleme)
     elif a.cmd == "yeniden-isle":
         reparse()
     elif a.cmd == "ozet":
