@@ -11,6 +11,7 @@ on:
         required: false
 permissions:
   contents: write
+  issues: write
 concurrency:
   group: gunluk
   cancel-in-progress: false
@@ -55,6 +56,20 @@ jobs:
           python -m tjk takip || true
           python -m tjk site
 
+      - name: Sayaç hedefe ulaştıysa bildirim (GitHub e-posta gönderir)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          n=$(cat data/takip_sayac.txt 2>/dev/null || echo 0)
+          echo "Takip sayacı: $n koşu"
+          for hedef in 300 500; do
+            if [ "$n" -ge "$hedef" ] && [ ! -f "data/bildirim_$hedef" ]; then
+              gh issue create --title "Takip raporu $hedef koşuya ulaştı" \
+                --body "Takip raporunda $n koşu birikti. Sonuçları değerlendirmek için Claude'a dönebilirsin. Site: https://quantedgefutbol.github.io/tjk-tahmin/"
+              date +%F > "data/bildirim_$hedef"
+            fi
+          done
+
       - name: Veritabanını kaydet ('veri' dalı, her gün tek commit)
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -71,5 +86,6 @@ jobs:
           git config user.name "tjk-bot"
           git config user.email "tjk-bot@users.noreply.github.com"
           git add data/tahminler docs
+          git add data/bildirim_* 2>/dev/null || true
           git diff --cached --quiet || git commit -m "Tahmin $(date +%F)"
           git push
