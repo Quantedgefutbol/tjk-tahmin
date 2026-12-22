@@ -61,6 +61,11 @@ def build(df: pd.DataFrame) -> pd.DataFrame:
     w["std_time"] = np.where(w["cn"] >= 3, w["cs"] / w["cn"].clip(lower=1), np.nan)
     df = df.merge(w[gk + ["gun", "std_time"]], on=gk + ["gun"], how="left")
     df["speed_fig"] = ((df["std_time"] - df["time_sec"]) / (df["distance"] / 1000)).clip(-20, 10)
+    # pist o gün hızlı/yavaş mıydı? (kazananların ortalaması, az koşuda sıfıra çekilir)
+    wf = df[df["finish_pos"] == 1].groupby(["gun", "sehir", "surface"])["speed_fig"].agg(["sum", "count"])
+    wf["variant"] = wf["sum"] / (wf["count"] + 1)
+    df = df.merge(wf[["variant"]].reset_index(), on=["gun", "sehir", "surface"], how="left")
+    df["afig"] = df["speed_fig"] - df["variant"].fillna(0)
 
     inv = 1 / df["odds"]
     df["p_market"] = inv / inv.groupby(df["race_id"]).transform("sum")
@@ -75,7 +80,8 @@ def build(df: pd.DataFrame) -> pd.DataFrame:
     df["h_top3"] = h["top3"].cumsum() - df["top3"]
     df["h_win_rate"] = _shrunk_rate(df["h_wins"], df["h_starts"], base)
     df["h_top3_rate"] = _shrunk_rate(df["h_top3"], df["h_starts"], 3 * base)
-    for col, name in [("pos_pct", "pos"), ("beaten_s_km", "beat"), ("p_market", "mkt"), ("speed_fig", "fig")]:
+    for col, name in [("pos_pct", "pos"), ("beaten_s_km", "beat"), ("p_market", "mkt"), ("speed_fig", "fig"),
+                      ("afig", "afig")]:
         prev = h[col].shift(1)
         df[f"h_last_{name}"] = prev
         df[f"h_avg3_{name}"] = prev.groupby(df["horse"]).transform(lambda s: s.rolling(3, min_periods=1).mean())
@@ -83,6 +89,17 @@ def build(df: pd.DataFrame) -> pd.DataFrame:
         lambda s: s.rolling(5, min_periods=1).min())
     df["h_best5_fig"] = h["speed_fig"].shift(1).groupby(df["horse"]).transform(
         lambda s: s.rolling(5, min_periods=1).max())
+    df["h_best5_afig"] = h["afig"].shift(1).groupby(df["horse"]).transform(
+        lambda s: s.rolling(5, min_periods=1).max())
+    # takı değişikliği (son koşuya göre)
+    eqs = df["equipment"].fillna("").str.split().apply(frozenset)
+    prev_eq = eqs.groupby(df["horse"]).shift(1)
+    has_prev = prev_eq.notna()
+    prev_eq = prev_eq.apply(lambda x: x if isinstance(x, frozenset) else frozenset())
+    df["eq_changed"] = np.where(has_prev, (eqs != prev_eq).astype(int), np.nan)
+    df["eq_added"] = np.where(has_prev, [len(a - b) for a, b in zip(eqs, prev_eq)], np.nan)
+    df["eq_removed"] = np.where(has_prev, [len(b - a) for a, b in zip(eqs, prev_eq)], np.nan)
+    df["eq_first_B"] = np.where(has_prev, [int("B" in a and "B" not in b) for a, b in zip(eqs, prev_eq)], np.nan)
     df["h_days"] = (df["gun"] - h["gun"].shift(1)).dt.days
     df["h_dist_diff"] = df["distance"] - h["distance"].shift(1)
     df["h_prize_diff"] = df["log_prize"] - h["log_prize"].shift(1)
@@ -101,12 +118,27 @@ def build(df: pd.DataFrame) -> pd.DataFrame:
         st = _prior_entity_stats(df, key, prefix, base)
         df = df.merge(st, on=[key, "gun"], how="left")
 
+    # antrenör / jokey son 30 gün (o gün hariç)
+    for key, prefix in [("trainer", "t30"), ("jockey", "j30")]:
+        d = df[df[key].notna()].groupby([key, "gun"]).agg(n=("win", "size"), w=("win", "sum")).reset_index()
+        d = d.sort_values([key, "gun"]).set_index("gun")
+        r = d.groupby(key)[["n", "w"]].rolling("30D", closed="left").sum().reset_index()
+        r[f"{prefix}_n"] = r["n"].fillna(0)
+        r[f"{prefix}_rate"] = _shrunk_rate(r["w"].fillna(0), r[f"{prefix}_n"], base)
+        df = df.merge(r[[key, "gun", f"{prefix}_n", f"{prefix}_rate"]], on=[key, "gun"], how="left")
+    df["jt"] = df["jockey"].fillna("") + "|" + df["trainer"].fillna("")
+    st = _prior_entity_stats(df, "jt", "jt", base)
+    df = df.merge(st, on=["jt", "gun"], how="left")
+
     # --- koşu içi göreli değerler ---
-    for col in ["h_win_rate", "h_avg3_beat", "h_avg3_fig", "h_best5_fig", "j_rate", "weight", "hp"]:
+    for col in ["h_win_rate", "h_avg3_beat", "h_avg3_fig", "h_best5_fig", "h_avg3_afig", "h_best5_afig",
+                "j_rate", "t30_rate", "weight", "hp"]:
         grp = df.groupby("race_id")[col]
         df[f"rel_{col}"] = df[col] - grp.transform("mean")
     df["rank_h_avg3_beat"] = df.groupby("race_id")["h_avg3_beat"].rank(pct=True)
     df["rank_h_avg3_fig"] = df.groupby("race_id")["h_avg3_fig"].rank(pct=True)
+    df["rank_h_avg3_afig"] = df.groupby("race_id")["h_avg3_afig"].rank(pct=True)
+    df["rank_h_best5_afig"] = df.groupby("race_id")["h_best5_afig"].rank(pct=True)
 
     # --- kategorik ve takı ---
     eq = df["equipment"].fillna("")
@@ -127,4 +159,9 @@ FEATURES = [
     "j_n", "j_rate", "t_n", "t_rate", "s_n", "s_rate",
     "rel_h_win_rate", "rel_h_avg3_beat", "rel_j_rate", "rel_weight", "rel_hp", "rank_h_avg3_beat",
     "rel_h_avg3_fig", "rel_h_best5_fig", "rank_h_avg3_fig",
+    # v3: pist düzeltmeli hız, takı değişikliği, kısa dönem form, jokey-antrenör
+    "h_last_afig", "h_avg3_afig", "h_best5_afig", "rel_h_avg3_afig", "rel_h_best5_afig",
+    "rank_h_avg3_afig", "rank_h_best5_afig",
+    "eq_changed", "eq_added", "eq_removed", "eq_first_B",
+    "t30_n", "t30_rate", "j30_n", "j30_rate", "rel_t30_rate", "jt_n", "jt_rate",
 ]

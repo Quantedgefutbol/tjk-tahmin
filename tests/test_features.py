@@ -27,6 +27,10 @@ def test_no_leakage():
     assert a.h_days[1] == 7
     assert a.eq_TT[0] == 1 and a.eq_n[0] == 2
     assert set(FEATURES) <= set(f.columns)
+    # v3 değişkenleri de sadece geçmişe bakıyor
+    assert pd.isna(a.eq_changed[0]) and list(a.eq_changed[1:]) == [0, 0]
+    assert list(a.t30_n) == [0, 2, 4]            # antrenörün önceki 30 gündeki koşu sayısı (o gün hariç)
+    assert list(a.jt_n.fillna(0)) == [0, 1, 2]   # jokey-antrenör ikilisi
 
 
 def test_speed_figure_uses_only_past():
