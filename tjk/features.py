@@ -1,0 +1,130 @@
+"""Aşama 2: veritabanından model değişkenleri.
+
+Altın kural: bir koşunun değişkenleri SADECE o günden ÖNCEKİ yarışlardan hesaplanır (veri sızıntısı yok).
+"""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+from . import db as dbm
+from .parse import norm_horse
+
+EQUIP = ["B", "H", "TT", "E", "BB", "CP", "SK", "KG", "DB"]
+PRIOR_K = 20  # oranları küçük örneklemde ortalamaya çekme gücü
+
+
+def load(con=None) -> pd.DataFrame:
+    con = con or dbm.connect()
+    df = pd.read_sql(
+        """SELECT m.gun, m.sehir, r.id AS race_id, r.race_no, r.post_time, r.race_type, r.breed, r.distance,
+                  r.surface, r.prize1, u.id AS runner_id, u.finish_pos, u.silk_no, u.horse, u.equipment, u.status,
+                  u.jockey, u.trainer, u.age, u.sex, u.weight, u.sire, u.hp, u.time_sec, u.odds
+           FROM runners u JOIN races r ON r.id = u.race_id JOIN meetings m ON m.id = r.meeting_id""", con)
+    df["gun"] = pd.to_datetime(df["gun"])
+    df["horse"] = df["horse"].map(norm_horse)  # eski kayıtlardaki 't' / '(Sale)' eklerini temizle
+    return df
+
+
+def _shrunk_rate(wins, n, base):
+    return (wins + PRIOR_K * base) / (n + PRIOR_K)
+
+
+def _prior_entity_stats(df: pd.DataFrame, key: str, prefix: str, base: float) -> pd.DataFrame:
+    """Jokey/antrenör/aygır için, o günden önceki tüm koşulardaki binme ve galibiyet sayısı."""
+    d = df[df[key].notna()].groupby([key, "gun"]).agg(n=("win", "size"), w=("win", "sum")).reset_index()
+    d = d.sort_values([key, "gun"])
+    g = d.groupby(key)
+    d[f"{prefix}_n"] = g["n"].cumsum() - d["n"]  # o gün hariç
+    d[f"{prefix}_w"] = g["w"].cumsum() - d["w"]
+    d[f"{prefix}_rate"] = _shrunk_rate(d[f"{prefix}_w"], d[f"{prefix}_n"], base)
+    return d[[key, "gun", f"{prefix}_n", f"{prefix}_rate"]]
+
+
+def build(df: pd.DataFrame) -> pd.DataFrame:
+    """Her at-koşu satırı için değişken tablosu. Koşmayan atlar çıkarılır."""
+    df = df[df["status"] != "withdrawn"].copy()
+    df["win"] = (df["finish_pos"] == 1).astype(int)
+    df["top3"] = (df["finish_pos"].fillna(99) <= 3).astype(int)
+    df["field"] = df.groupby("race_id")["runner_id"].transform("size")
+    df["pos_pct"] = np.where(df["finish_pos"].notna(), (df["finish_pos"] - 1) / (df["field"] - 1).clip(lower=1), 1.0)
+    win_t = df[df["finish_pos"] == 1].set_index("race_id")["time_sec"]
+    df["beaten_s_km"] = (df["time_sec"] - df["race_id"].map(win_t)) / (df["distance"] / 1000)
+    df["beaten_s_km"] = df["beaten_s_km"].clip(upper=15)
+    # --- hız puanı: aynı hipodrom/pist/mesafe/cinsteki GEÇMİŞ kazanan derecelerine göre ---
+    gk = ["sehir", "surface", "distance", "breed"]
+    w = df[df["finish_pos"] == 1].groupby(gk + ["gun"])["time_sec"].agg(["sum", "count"]).reset_index()
+    w = w.sort_values("gun")
+    gw = w.groupby(gk)
+    w["cs"] = gw["sum"].cumsum() - w["sum"]   # o gün hariç
+    w["cn"] = gw["count"].cumsum() - w["count"]
+    w["std_time"] = np.where(w["cn"] >= 3, w["cs"] / w["cn"].clip(lower=1), np.nan)
+    df = df.merge(w[gk + ["gun", "std_time"]], on=gk + ["gun"], how="left")
+    df["speed_fig"] = ((df["std_time"] - df["time_sec"]) / (df["distance"] / 1000)).clip(-20, 10)
+
+    inv = 1 / df["odds"]
+    df["p_market"] = inv / inv.groupby(df["race_id"]).transform("sum")
+    df["log_prize"] = np.log1p(df["prize1"].fillna(0))
+    base = df["win"].mean()
+
+    # --- atın geçmişi ---
+    df = df.sort_values(["horse", "gun", "post_time"])
+    h = df.groupby("horse", sort=False)
+    df["h_starts"] = h.cumcount()
+    df["h_wins"] = h["win"].cumsum() - df["win"]
+    df["h_top3"] = h["top3"].cumsum() - df["top3"]
+    df["h_win_rate"] = _shrunk_rate(df["h_wins"], df["h_starts"], base)
+    df["h_top3_rate"] = _shrunk_rate(df["h_top3"], df["h_starts"], 3 * base)
+    for col, name in [("pos_pct", "pos"), ("beaten_s_km", "beat"), ("p_market", "mkt"), ("speed_fig", "fig")]:
+        prev = h[col].shift(1)
+        df[f"h_last_{name}"] = prev
+        df[f"h_avg3_{name}"] = prev.groupby(df["horse"]).transform(lambda s: s.rolling(3, min_periods=1).mean())
+    df["h_best5_beat"] = h["beaten_s_km"].shift(1).groupby(df["horse"]).transform(
+        lambda s: s.rolling(5, min_periods=1).min())
+    df["h_best5_fig"] = h["speed_fig"].shift(1).groupby(df["horse"]).transform(
+        lambda s: s.rolling(5, min_periods=1).max())
+    df["h_days"] = (df["gun"] - h["gun"].shift(1)).dt.days
+    df["h_dist_diff"] = df["distance"] - h["distance"].shift(1)
+    df["h_prize_diff"] = df["log_prize"] - h["log_prize"].shift(1)
+    df["h_weight_diff"] = df["weight"] - h["weight"].shift(1)
+    # aynı pist ve benzer mesafedeki geçmiş
+    df["dist_band"] = (df["distance"] // 200) * 200
+    for key, name in [("surface", "surf"), ("dist_band", "dist")]:
+        g2 = df.groupby(["horse", key], sort=False)
+        n = g2.cumcount()
+        w = g2["win"].cumsum() - df["win"]
+        df[f"h_{name}_starts"] = n
+        df[f"h_{name}_rate"] = _shrunk_rate(w, n, base)
+
+    # --- jokey / antrenör / aygır ---
+    for key, prefix in [("jockey", "j"), ("trainer", "t"), ("sire", "s")]:
+        st = _prior_entity_stats(df, key, prefix, base)
+        df = df.merge(st, on=[key, "gun"], how="left")
+
+    # --- koşu içi göreli değerler ---
+    for col in ["h_win_rate", "h_avg3_beat", "h_avg3_fig", "h_best5_fig", "j_rate", "weight", "hp"]:
+        grp = df.groupby("race_id")[col]
+        df[f"rel_{col}"] = df[col] - grp.transform("mean")
+    df["rank_h_avg3_beat"] = df.groupby("race_id")["h_avg3_beat"].rank(pct=True)
+    df["rank_h_avg3_fig"] = df.groupby("race_id")["h_avg3_fig"].rank(pct=True)
+
+    # --- kategorik ve takı ---
+    eq = df["equipment"].fillna("")
+    for e in EQUIP:
+        df[f"eq_{e}"] = eq.str.split().apply(lambda t: int(e in t))
+    df["eq_n"] = eq.str.split().str.len()
+    for c in ["surface", "breed", "sehir", "sex"]:
+        df[f"c_{c}"] = df[c].astype("category").cat.codes
+    return df.sort_values(["gun", "race_id", "silk_no"]).reset_index(drop=True)
+
+
+FEATURES = [
+    "age", "weight", "hp", "field", "distance", "log_prize", "eq_n", *[f"eq_{e}" for e in EQUIP],
+    "c_surface", "c_breed", "c_sehir", "c_sex",
+    "h_starts", "h_win_rate", "h_top3_rate", "h_last_pos", "h_avg3_pos", "h_last_beat", "h_avg3_beat",
+    "h_best5_beat", "h_last_fig", "h_avg3_fig", "h_best5_fig", "h_last_mkt", "h_avg3_mkt", "h_days", "h_dist_diff", "h_prize_diff", "h_weight_diff",
+    "h_surf_starts", "h_surf_rate", "h_dist_starts", "h_dist_rate",
+    "j_n", "j_rate", "t_n", "t_rate", "s_n", "s_rate",
+    "rel_h_win_rate", "rel_h_avg3_beat", "rel_j_rate", "rel_weight", "rel_hp", "rank_h_avg3_beat",
+    "rel_h_avg3_fig", "rel_h_best5_fig", "rank_h_avg3_fig",
+]

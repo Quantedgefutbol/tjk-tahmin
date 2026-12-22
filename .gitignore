@@ -1,0 +1,8 @@
+# veritabanı 'veri' dalında sıkıştırılmış tutulur
+data/tjk.sqlite
+data/raw/
+data/model.joblib
+data/tahmin_*.html
+__pycache__/
+*.pyc
+.pytest_cache/

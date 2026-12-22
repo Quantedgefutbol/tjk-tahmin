@@ -1,0 +1,75 @@
+# Her sabah 07:41 (Türkiye saati): dünün sonuçlarını ekler, modeli eğitir, günün programını tahmin eder,
+# takip raporunu günceller ve siteyi (docs/) yayınlar. Elle çalıştırmak için: Actions > gunluk-tahmin > Run workflow
+name: gunluk-tahmin
+on:
+  schedule:
+    - cron: "41 4 * * *"   # UTC 04:41 = TR 07:41
+  workflow_dispatch:
+    inputs:
+      gun:
+        description: "Tahmin günü (YYYY-AA-GG). Boş bırakılırsa bugün."
+        required: false
+permissions:
+  contents: write
+concurrency:
+  group: gunluk
+  cancel-in-progress: false
+jobs:
+  calistir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      - name: TJK bağlantı testi
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" -A "tjk-veri-arastirma/0.1" \
+            "https://medya-cdn.tjk.org/raporftp/TJKPDF/2024/2024-03-01/PDF/GunlukYarisSonuclari/01.03.2024-Antalya-GunlukYarisSonuclari-EN.pdf")
+          echo "TJK yanıt kodu: $code"
+          if [ "$code" != "200" ]; then echo "::error::TJK sunucusuna erişilemiyor (kod $code). GitHub sunucuları engellenmiş olabilir."; exit 1; fi
+
+      - name: Veritabanını 'veri' dalından al
+        run: |
+          git fetch --depth 1 origin veri
+          mkdir -p data
+          git show origin/veri:tjk.sqlite.gz | gunzip -c > data/tjk.sqlite
+          python -m tjk ozet | head -6
+
+      - name: Dünün sonuçlarını ekle
+        run: python -m tjk gunluk
+
+      - name: Modeli eğit
+        run: python -m tjk model-egit
+
+      - name: Günün tahmini
+        run: |
+          if [ -n "${{ github.event.inputs.gun }}" ]; then python -m tjk tahmin --gun "${{ github.event.inputs.gun }}"; else python -m tjk tahmin; fi
+
+      - name: Takip raporu ve site
+        run: |
+          python -m tjk takip || true
+          python -m tjk site
+
+      - name: Veritabanını kaydet ('veri' dalı, her gün tek commit)
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gzip -9 -c data/tjk.sqlite > /tmp/tjk.sqlite.gz
+          rm -rf /tmp/vb && mkdir /tmp/vb && cd /tmp/vb
+          git init -q -b veri && cp /tmp/tjk.sqlite.gz .
+          git add tjk.sqlite.gz
+          git -c user.name="tjk-bot" -c user.email="tjk-bot@users.noreply.github.com" commit -qm "veri $(date +%F)"
+          git push -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" veri
+
+      - name: Tahminleri ve siteyi kaydet
+        run: |
+          git config user.name "tjk-bot"
+          git config user.email "tjk-bot@users.noreply.github.com"
+          git add data/tahminler docs
+          git diff --cached --quiet || git commit -m "Tahmin $(date +%F)"
+          git push
