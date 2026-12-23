@@ -101,7 +101,7 @@ nav a{margin-right:10px;font-size:14px}pre{background:#fff;border:1px solid #e5e
 .box ul{margin:6px 0;padding-left:18px;font-size:14px;line-height:1.5}.tw{overflow-x:auto}
 .agfb{margin:6px 0;padding:6px 12px;font-size:13px;border:1px solid #2f6fde;border-radius:6px;background:#fff;color:#2f6fde}
 input.agf{width:46px;font-size:16px;text-align:right;border:1px solid #bbb;border-radius:4px;padding:3px}
-@media (max-width:560px){body{padding:8px}table{font-size:13px}th,td{padding:4px 3px}td.bc,th.bc{display:none}}"""
+@media (max-width:560px){body{padding:8px}table{font-size:13px}th,td{padding:4px 3px}td.bc,th.bc,.agfm :is(td,th):is(:nth-child(3),:nth-child(4)){display:none}}"""
 
 
 # Model + yarış öncesi AGF birleşimi: p ∝ model^A · (AGF + 0.5)^B, koşu içinde toplam %100.
@@ -115,7 +115,7 @@ document.querySelectorAll('table.kosu').forEach(function(t){
   b.type='button';b.className='agfb';b.textContent='AGF gir';m.className='note';
   t.parentNode.after(b,m);
   b.onclick=function(){
-    b.remove();
+    b.remove();t.classList.add('agfm');
     m.textContent=' Her atın AGF yüzdesini yaz. Koşmayan atı boş bırak.';
     t.rows[0].insertAdjacentHTML('beforeend',"<th class='n'>AGF %</th>");
     rows.forEach(function(r){
