@@ -25,6 +25,15 @@ Site GitHub Pages ile yayınlanır (Settings → Pages → Branch: `main`, klas�
 | `tests/` | testler (gerçek TJK PDF örnekleriyle) |
 | `notebooks/` | Colab defteri (elle çalıştırmak için, artık şart değil) |
 
+## AGF ile birleştirme (isteğe bağlı)
+
+Sitede her koşunun altındaki "AGF gir" düğmesiyle yarış öncesi AGF'ler elle yazılabilir; olasılıklar tarayıcıda
+model + AGF birleşimine göre yenilenir. Takip raporu yalnızca modelin kendi tahminini ölçmeye devam eder.
+AGF otomatik çekilmez (tjk.org robots.txt izin vermiyor).
+
+Eski programdan (QuantHorse) test edilen veriler: yarış geçmişi zaten vardı (%97); idman verisi modele ölçülebilir
+katkı yapmadı; AGF katkı yaptı (207 koşu, logloss: AGF 1.857, model 1.850, birleşik 1.817).
+
 ## Elle komutlar
 
 ```bash

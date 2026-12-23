@@ -99,13 +99,65 @@ th{font-size:12px;color:#666;font-weight:600}td.n{text-align:right;font-variant-
 nav a{margin-right:10px;font-size:14px}pre{background:#fff;border:1px solid #e5e5e5;padding:10px;font-size:12.5px;overflow-x:auto;white-space:pre-wrap}
 .box{background:#fff;border:1px solid #e5e5e5;border-radius:8px;padding:10px 12px;margin:10px 0}
 .box ul{margin:6px 0;padding-left:18px;font-size:14px;line-height:1.5}.tw{overflow-x:auto}
+.agfb{margin:6px 0;padding:6px 12px;font-size:13px;border:1px solid #2f6fde;border-radius:6px;background:#fff;color:#2f6fde}
+input.agf{width:46px;font-size:16px;text-align:right;border:1px solid #bbb;border-radius:4px;padding:3px}
 @media (max-width:560px){body{padding:8px}table{font-size:13px}th,td{padding:4px 3px}td.bc,th.bc{display:none}}"""
+
+
+# Model + yarış öncesi AGF birleşimi: p ∝ model^A · (AGF + 0.5)^B, koşu içinde toplam %100.
+# Ağırlıklar 15.09–24.11.2026 arası, AGF'si yarıştan önce kaydedilmiş 207 koşudan (modelin görmediği dönem).
+# 5 parçalı çapraz test, logloss: AGF 1.857 · model 1.850 · birleşik 1.817. Örnek küçük; takip hesabına katılmaz.
+AGF_W_MODEL, AGF_W_AGF = 0.71, 0.49
+
+AGF_JS = """<script>
+document.querySelectorAll('table.kosu').forEach(function(t){
+  var rows=[].slice.call(t.querySelectorAll('tr[data-p]')),b=document.createElement('button'),m=document.createElement('span');
+  b.type='button';b.className='agfb';b.textContent='AGF gir';m.className='note';
+  t.parentNode.after(b,m);
+  b.onclick=function(){
+    b.remove();
+    m.textContent=' Her atın AGF yüzdesini yaz. Koşmayan atı boş bırak.';
+    t.rows[0].insertAdjacentHTML('beforeend',"<th class='n'>AGF %</th>");
+    rows.forEach(function(r){
+      var c=r.insertCell(),i=document.createElement('input');
+      c.className='n';i.className='agf';i.inputMode='decimal';
+      i.setAttribute('aria-label','AGF: '+r.cells[1].textContent);
+      i.oninput=hesapla;c.appendChild(i);
+    });
+    rows[0].querySelector('input').focus();
+  };
+  function goster(r,p,mx){
+    r.querySelector('.po').textContent=p===null?'–':'%'+(100*p).toFixed(1);
+    r.querySelector('.pa').textContent=p===null?'–':(1/p).toFixed(2);
+    r.querySelector('.bar').style.width=(p===null?0:100*p/mx).toFixed(0)+'%';
+  }
+  function hesapla(){
+    var top=0,bad=false,v=rows.map(function(r){
+      var x=r.querySelector('input').value.trim().replace('%','').replace(',','.');
+      if(x==='')return null;
+      x=Number(x);if(!(x>=0&&x<=100)){bad=true;return null;}
+      top+=x;return x;});
+    var ok=!bad&&top>=85&&top<=115,ps;
+    if(ok){
+      ps=rows.map(function(r,i){return v[i]===null?null:Math.pow(+r.dataset.p,__A__)*Math.pow(v[i]+0.5,__B__);});
+      var s=ps.reduce(function(a,x){return a+(x||0);},0);
+      ps=ps.map(function(x){return x===null?null:x/s;});
+      m.textContent=' Olasılık ve Adil artık model + AGF birleşimini gösteriyor.';
+    }else{
+      ps=rows.map(function(r){return +r.dataset.p;});
+      m.textContent=bad?' AGF 0 ile 100 arasında bir sayı olmalı.':' AGF toplamı %'+top.toFixed(0)+'. Toplam 100 civarına gelince hesaplanır.';
+    }
+    var mx=Math.max.apply(null,ps.map(function(x){return x||0;}));
+    rows.forEach(function(r,i){goster(r,ps[i],mx);r.className=ps[i]===mx?'top':'';});
+  }
+});
+</script>""".replace("__A__", str(AGF_W_MODEL)).replace("__B__", str(AGF_W_AGF))
 
 
 def page(title: str, body: str) -> str:
     return (f"<!DOCTYPE html><html lang='tr'><head><meta charset='utf-8'><meta name='viewport' "
             f"content='width=device-width,initial-scale=1'><title>{html.escape(title)}</title><style>{CSS}</style>"
-            f"</head><body>{body}</body></html>")
+            f"</head><body>{body}{AGF_JS}</body></html>")
 
 
 def render_races(out: pd.DataFrame) -> str:
@@ -118,24 +170,25 @@ def render_races(out: pd.DataFrame) -> str:
         pt = "" if pd.isna(r0.get("post_time")) else str(r0.post_time)
         parts.append(f"<h2>{html.escape(sehir)} · {rno}. koşu · {pt}</h2>"
                      f"<p class='k'>{html.escape(cond)} · {dist} {html.escape(surf)}</p>"
-                     "<div class='tw'><table><tr><th>#</th><th>At</th><th>Jokey</th><th>Son 6</th>"
+                     "<div class='tw'><table class='kosu'><tr><th>#</th><th>At</th><th>Jokey</th><th>Son 6</th>"
                      "<th class='n'>Olasılık</th><th class='bc'></th><th class='n'>Adil</th></tr>")
         mx = g["olasilik"].max()
         for _, x in g.iterrows():
             yeni = " <span class='note'>(geçmişi yok)</span>" if x.gecmis_kosu == 0 else ""
             last6 = "" if pd.isna(x.last6) else str(x.last6)
             parts.append(
-                f"<tr class='{'top' if x.sira == 1 else ''}'><td>{int(x.silk_no)}</td>"
+                f"<tr data-p='{x.olasilik:.6f}' class='{'top' if x.sira == 1 else ''}'><td>{int(x.silk_no)}</td>"
                 f"<td>{html.escape(str(x.horse))}{yeni}</td><td>{html.escape(str(x.jockey or ''))}</td>"
-                f"<td>{html.escape(last6)}</td><td class='n'>%{100 * x.olasilik:.1f}</td>"
+                f"<td>{html.escape(last6)}</td><td class='n po'>%{100 * x.olasilik:.1f}</td>"
                 f"<td class='bc' style='width:18%'><div class='bar' style='width:{100 * x.olasilik / mx:.0f}%'></div></td>"
-                f"<td class='n'>{x.adil_ganyan:.2f}</td></tr>")
+                f"<td class='n pa'>{x.adil_ganyan:.2f}</td></tr>")
         parts.append("</table></div>")
     return "\n".join(parts)
 
 
 NOTE = ("<p class='note'>Olasılık: modelin kazanma tahmini (koşu içinde toplam %100). Adil = 1 / olasılık. "
         "Bahis anındaki ganyan adil değerden belirgin yüksekse at piyasada değerinin altında oynanıyor olabilir. "
+        "İstersen 'AGF gir' ile yarış öncesi AGF'leri yaz; olasılıklar model + AGF birleşimine göre yenilenir. "
         "Bu bir istatistik çalışmasıdır; kesin sonuç değildir.</p>")
 
 
