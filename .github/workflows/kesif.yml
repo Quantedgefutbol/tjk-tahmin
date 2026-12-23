@@ -1,0 +1,35 @@
+# Elle çalıştırılan keşif işi: TJK web sayfalarının yapısını incelemek için birkaç sayfa indirir
+# ve 'kesif' dalına kaydeder. Önce robots.txt okunur. Günlük işe dahil değildir.
+name: kesif
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: "Boşlukla ayrılmış ek adresler (isteğe bağlı)"
+        required: false
+permissions:
+  contents: write
+jobs:
+  indir:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sayfaları indir (istekler arası 3 sn)
+        run: |
+          mkdir -p out && cd out
+          UA="tjk-veri-arastirma/0.1 (kisisel arastirma; github.com/Quantedgefutbol/tjk-tahmin)"
+          i=0
+          get() { i=$((i+1)); f=$(printf "%02d.html" $i); echo "$f $1" >> index.txt
+                  curl -sSL -m 30 -A "$UA" -o "$f" -w "  -> %{http_code} %{content_type} %{size_download}B\n" "$1" >> index.txt 2>&1 || echo "  -> hata" >> index.txt
+                  sleep 3; }
+          get "https://www.tjk.org/robots.txt"
+          get "https://www.tjk.org/TR/YarisSever/YarisSever/Index"
+          get "https://www.tjk.org/TR/YarisSever/Info/Page/GunlukYarisProgrami"
+          for u in ${{ github.event.inputs.urls }}; do get "$u"; done
+          cat index.txt
+      - name: 'kesif' dalına kaydet
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd out && git init -q -b kesif && git add -A
+          git -c user.name=tjk-bot -c user.email=tjk-bot@users.noreply.github.com commit -qm "kesif $(date +%F)"
+          git push -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" kesif
