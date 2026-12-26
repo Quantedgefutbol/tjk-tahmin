@@ -70,7 +70,7 @@ def build(df: pd.DataFrame) -> pd.DataFrame:
     inv = 1 / df["odds"]
     df["p_market"] = inv / inv.groupby(df["race_id"]).transform("sum")
     df["log_prize"] = np.log1p(df["prize1"].fillna(0))
-    base = df["win"].mean()
+    base = df.loc[df["finish_pos"].notna(), "win"].mean()  # sadece sonucu belli koşular (tahmin satırları hariç)
 
     # --- atın geçmişi ---
     df = df.sort_values(["horse", "gun", "post_time"])
