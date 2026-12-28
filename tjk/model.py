@@ -130,6 +130,8 @@ def run(min_field=4) -> dict:
 
     b = fit_combine(va, ["p_model", "p_market"])
     te["p_comb"] = apply_combine(te, ["p_model", "p_market"], b)
+    a = fit_combine(va, ["p_model"])  # aşırı güven düzeltmesi: p ∝ p_model^a
+    te["p_mcal_model"] = apply_combine(te, ["p_model"], a)
     bm = fit_combine(va, ["p_market"])  # sadece piyasayı ölçekleyen adil rakip
     te["p_mcal"] = apply_combine(te, ["p_market"], bm)
     n_te = te.groupby("race_id")["runner_id"].size()
@@ -137,7 +139,8 @@ def run(min_field=4) -> dict:
 
     rows = []
     for name, col in [("Rastgele (eşit)", "p_unif"), ("Piyasa (ganyan)", "p_market"),
-                      ("Piyasa (kalibre)", "p_mcal"), ("Model (oransız)", "p_model"), ("Birleşik", "p_comb")]:
+                      ("Piyasa (kalibre)", "p_mcal"), ("Model (oransız)", "p_model"),
+                      ("Model (kalibre)", "p_mcal_model"), ("Birleşik", "p_comb")]:
         rows.append(dict(tahmin=name, logloss=round(race_logloss(te, col), 4),
                          favori_isabet=round(100 * top_pick_hit(te, col), 1), **bet_sim(te, col)))
     rep = pd.DataFrame(rows)
@@ -148,7 +151,13 @@ def run(min_field=4) -> dict:
 
     print("\nTEST SONUÇLARI (görülmemiş dönem)")
     print(rep.to_string(index=False))
-    print(f"\nBirleşik ağırlıklar: model={b[0]:.2f}, piyasa={b[1]:.2f}")
+    print(f"\nBirleşik ağırlıklar: model={b[0]:.2f}, piyasa={b[1]:.2f} | model kalibrasyon üssü: {a[0]:.2f}")
+    t1 = te.loc[te.groupby("race_id")["p_model"].idxmax()].copy()
+    t1["dilim"] = pd.cut(t1["p_model"], [0, .2, .3, .4, 1], labels=["<%20", "%20-30", "%30-40", ">%40"])
+    cal = t1.groupby("dilim", observed=True).agg(kosu=("win", "size"), tahmin=("p_model", "mean"),
+                                                 gercek=("win", "mean"))
+    print("Kalibrasyon (modelin 1 numaraları):")
+    print((cal.assign(tahmin=lambda d: (100 * d.tahmin).round(1), gercek=lambda d: (100 * d.gercek).round(1))).to_string())
     gain, lo, hi = gain_ci(te, "p_mcal", "p_comb")
     comb = rep.set_index("tahmin").loc["Birleşik"]
     if lo > 0:

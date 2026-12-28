@@ -72,6 +72,15 @@ def build(df: pd.DataFrame) -> pd.DataFrame:
     df["log_prize"] = np.log1p(df["prize1"].fillna(0))
     base = df.loc[df["finish_pos"].notna(), "win"].mean()  # sadece sonucu belli koşular (tahmin satırları hariç)
 
+    # --- hipodrom seviyesi: o hipodromdaki geçmiş koşuların ortalama ikramiyesi (o gün hariç) ---
+    lv = df.drop_duplicates("race_id").groupby(["sehir", "gun"])["log_prize"].agg(["sum", "count"]).reset_index()
+    lv = lv.sort_values("gun")
+    gl = lv.groupby("sehir")
+    lv["cs"], lv["cn"] = gl["sum"].cumsum() - lv["sum"], gl["count"].cumsum() - lv["count"]
+    lv["track_level"] = np.where(lv["cn"] >= 5, lv["cs"] / lv["cn"].clip(lower=1), np.nan)
+    df = df.merge(lv[["sehir", "gun", "track_level"]], on=["sehir", "gun"], how="left")
+    df["race_vs_track"] = df["log_prize"] - df["track_level"]  # koşunun kendi hipodromuna göre sınıfı
+
     # --- atın geçmişi ---
     df = df.sort_values(["horse", "gun", "post_time"])
     h = df.groupby("horse", sort=False)
@@ -100,6 +109,11 @@ def build(df: pd.DataFrame) -> pd.DataFrame:
     df["eq_added"] = np.where(has_prev, [len(a - b) for a, b in zip(eqs, prev_eq)], np.nan)
     df["eq_removed"] = np.where(has_prev, [len(b - a) for a, b in zip(eqs, prev_eq)], np.nan)
     df["eq_first_B"] = np.where(has_prev, [int("B" in a and "B" not in b) for a, b in zip(eqs, prev_eq)], np.nan)
+    # önceki koşuların hipodrom seviyesi -> bugün daha zayıf bir hipodroma mı iniyor?
+    prev_lv = h["track_level"].shift(1)
+    df["h_last_track_level"] = prev_lv
+    df["h_avg3_track_level"] = prev_lv.groupby(df["horse"]).transform(lambda s: s.rolling(3, min_periods=1).mean())
+    df["track_drop"] = df["h_avg3_track_level"] - df["track_level"]
     df["h_days"] = (df["gun"] - h["gun"].shift(1)).dt.days
     df["h_dist_diff"] = df["distance"] - h["distance"].shift(1)
     df["h_prize_diff"] = df["log_prize"] - h["log_prize"].shift(1)
@@ -164,4 +178,6 @@ FEATURES = [
     "rank_h_avg3_afig", "rank_h_best5_afig",
     "eq_changed", "eq_added", "eq_removed", "eq_first_B",
     "t30_n", "t30_rate", "j30_n", "j30_rate", "rel_t30_rate", "jt_n", "jt_rate",
+    # v4: hipodrom seviyesi (güçlü hipodromdan zayıfa inen at)
+    "track_level", "race_vs_track", "h_last_track_level", "h_avg3_track_level", "track_drop",
 ]
